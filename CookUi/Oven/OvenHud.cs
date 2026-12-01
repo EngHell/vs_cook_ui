@@ -1,13 +1,16 @@
+using System;
+using System.Collections.Generic;
 using Vintagestory.API.Client;
+using Vintagestory.API.Common;
 using Vintagestory.API.Config;
-using Vintagestory.GameContent;
 
 namespace CookUi.Oven;
 
 /// <summary>
-/// Read-only panel for the clay oven, shown while the player looks at one. Vanilla's oven has
-/// no dialog and the server only takes items through right-clicks, so this stays client-only:
-/// loading and unloading still works the vanilla way, the panel just shows what's going on.
+/// Read-only panel shown while the player looks at an oven: any block a registered
+/// <see cref="IOvenStation"/> recognizes (clay oven, electric oven...). Ovens have no dialog and the
+/// server only takes items through right-clicks, so this stays client-only: loading and unloading
+/// still works the usual way, the panel just shows what's going on.
 /// </summary>
 internal sealed class OvenHud : HudElement
 {
@@ -15,12 +18,15 @@ internal sealed class OvenHud : HudElement
     private const double CrosshairGap = 60;
 
     private readonly CookUiConfig config;
-    private readonly OvenView view = new();
+    private readonly IReadOnlyList<IOvenStation> ovens;
+    private readonly OvenState state = new();
+    private readonly HashSet<string> failed = new();
     private string composedKey = "";
 
-    public OvenHud(ICoreClientAPI capi, CookUiConfig config) : base(capi)
+    public OvenHud(ICoreClientAPI capi, CookUiConfig config, IReadOnlyList<IOvenStation> ovens) : base(capi)
     {
         this.config = config;
+        this.ovens = ovens;
     }
 
     public override bool Focusable => false;
@@ -30,16 +36,15 @@ internal sealed class OvenHud : HudElement
     /// <summary>Called periodically by the mod system; shows, refreshes or hides the panel.</summary>
     public void Update()
     {
-        var oven = config.ShowOvenPanel ? LookedAtOven() : null;
-        if (oven == null)
+        var be = config.ShowOvenPanel ? LookedAt() : null;
+        if (be == null || !Read(be))
         {
             if (IsOpened()) TryClose();
             return;
         }
 
-        view.Read(capi.World, oven);
         // The static layer holds the title and slot backgrounds.
-        string key = Lang.CurrentLocale + "|" + view.Title + "|" + view.Rows.Length;
+        string key = Lang.CurrentLocale + "|" + state.Title + "|" + state.Slots.Count;
         if (key != composedKey || SingleComposer == null)
         {
             composedKey = key;
@@ -48,16 +53,40 @@ internal sealed class OvenHud : HudElement
         if (!IsOpened()) TryOpen();
     }
 
-    private BlockEntityOven? LookedAtOven()
+    /// <summary>Asks the ovens, latest registered first, so a mod can take over a type Cook UI already knows.</summary>
+    private bool Read(BlockEntity be)
+    {
+        for (int i = ovens.Count - 1; i >= 0; i--)
+        {
+            var oven = ovens[i];
+            state.Reset();
+            try
+            {
+                if (oven.Read(be, state)) return true;
+            }
+            catch (Exception e)
+            {
+                // Once per oven: this runs every tick.
+                if (failed.Add(oven.Id))
+                {
+                    capi.Logger.Error("[cookui] Oven '{0}' ({1}) failed to read {2}: {3}",
+                        oven.Id, oven.GetType().FullName, be.GetType().FullName, e);
+                }
+            }
+        }
+        return false;
+    }
+
+    private BlockEntity? LookedAt()
     {
         var pos = capi.World.Player?.CurrentBlockSelection?.Position;
-        return pos == null ? null : capi.World.BlockAccessor.GetBlockEntity(pos) as BlockEntityOven;
+        return pos == null ? null : capi.World.BlockAccessor.GetBlockEntity(pos);
     }
 
     private void Compose()
     {
         double width = GuiElementOvenRows.Width;
-        double height = GuiElementOvenRows.HeightFor(view.Rows.Length);
+        double height = GuiElementOvenRows.HeightFor(state.Slots.Count);
 
         var bgBounds = ElementBounds.Fill.WithFixedPadding(GuiStyle.ElementToDialogPadding);
         bgBounds.BothSizing = ElementSizing.FitToChildren;
@@ -74,7 +103,7 @@ internal sealed class OvenHud : HudElement
         SingleComposer = capi.Gui.CreateCompo("cookui-oven", dialogBounds)
             .AddShadedDialogBG(bgBounds, false)
             .BeginChildElements(bgBounds)
-                .AddInteractiveElement(new GuiElementOvenRows(capi, rowsBounds, view), "oven")
+                .AddInteractiveElement(new GuiElementOvenRows(capi, rowsBounds, state), "oven")
             .EndChildElements()
             .Compose();
     }

@@ -54,5 +54,11 @@
     "oven-item-temp": "{0}°C",
     "oven-heating": "Calentando: {0}°C, hornea a {1}°C",
     "oven-baking": "Horneando {0}% · {1}°C",
-    "oven-burning": "Se quemará: {0}% · {1}°C"
+    "oven-burning": "Se quemará: {0}% · {1}°C",
+    "oven-done": "Listo · {0}°C",
+    "eoven-power": "Energía: {0}/{1} W",
+    "eoven-no-power": "Sin energía: horneado en pausa",
+    "eoven-done": "Todo listo: el horno se apagó solo",
+    "eoven-burnt": "Quemado: ya no calienta",
+    "stoneoven-cold": "Hornea desde 100°C: mantén el fuego encendido en la fuente de calor del horno"
 }

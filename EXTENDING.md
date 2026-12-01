@@ -1,13 +1,18 @@
 # Extending Cook UI
 
 Cook UI shows, next to a cooking station's dialog, which recipes its contents can still make
-and what is missing. Other client mods can add **stations** (a dialog to attach to) and
-**recipe sources** (recipes for a station, new or existing).
+and what is missing. It also shows an **oven panel** next to the crosshair while the player looks
+at an oven: temperature, and for each slot what's baking, what it turns into and how far along it
+is. Other client mods can add:
+
+- **stations** (a dialog to attach the recipe panel to),
+- **recipe sources** (recipes for a station, new or existing),
+- **ovens** (a block the oven panel reads; see [Ovens](#ovens-ovenapics)).
 
 The split is strict:
 
-- **Your mod** describes matches as **data**: what's in each slot, what's still needed, amounts
-  and state.
+- **Your mod** describes matches and oven state as **data**: what's in each slot, what's still
+  needed, amounts, temperatures and progress.
 - **Cook UI** decides **how it looks**: layout, icons, rotating and mosaic slots, amount labels,
   colours, ordering, tooltip wording and messages. It also handles finding the dialog,
   rebuilding only when contents change, scrolling and the title bar buttons.
@@ -19,7 +24,8 @@ Every station, vanilla or modded, therefore looks and reads the same.
 | File | What's in it |
 |---|---|
 | [`CookUi/Core/Api.cs`](CookUi/Core/Api.cs) | The contract: interfaces you implement and the data you return |
-| [`CookUi/CookUiModSystem.cs`](CookUi/CookUiModSystem.cs) | Registration: `RegisterStation`, `RegisterRecipeSource`, `FirepitStationId` |
+| [`CookUi/Core/OvenApi.cs`](CookUi/Core/OvenApi.cs) | The oven panel's contract: `IOvenStation`, `OvenState`, `OvenSlot` |
+| [`CookUi/CookUiModSystem.cs`](CookUi/CookUiModSystem.cs) | Registration: `RegisterStation`, `RegisterRecipeSource`, `RegisterOven`, `FirepitStationId`, `ClayOvenId` |
 | [`CookUi/Core/IngredientResolver.cs`](CookUi/Core/IngredientResolver.cs) | Optional data helpers: wildcard expansion and satiety |
 
 Anything not listed here or under [Reference implementations](#reference-implementations) is
@@ -96,6 +102,70 @@ Both are Cook UI's decision, not yours.
 Per-serving satiety: `Confirmed` (from what's in), `NeededMin`/`NeededMax` (range for what's
 still needed), `OptionalMax` (most the optional room could add) and `ByCategory`. Helpers:
 `AddConfirmed(category, sat)` and `AddNeeded((min, max))`.
+
+## Ovens (`OvenApi.cs`)
+
+Ovens have no dialog: the panel appears while the player looks at one, and stays read-only.
+
+### `IOvenStation`
+
+| Member | Meaning |
+|---|---|
+| `string Id` | Unique id, e.g. `"mymod:oven"`. |
+| `bool Read(BlockEntity blockEntity, OvenState state)` | If the block entity is your oven, fill `state` and return `true`; otherwise return `false` and leave it alone. Called every tick (100 ms) for the block being looked at, so check the type first and keep it cheap. `state` arrives reset, so only set what you know. |
+
+Other mods' ovens are asked before Cook UI's own, later ones first, so you can take over a type
+Cook UI already handles (a subclass of the clay oven, say). If `Read` throws, Cook UI logs it
+once and asks the next oven.
+
+### `OvenState`: the header and the slots
+
+| Member | Meaning |
+|---|---|
+| `string Title` | Panel title, usually `Block.GetPlacedBlockName(world, pos)`. |
+| `float Temperature` | Oven temperature in °C; 25 or below reads as "Cold". |
+| `bool Heating` | Heating right now (fire lit, power on...); highlights the temperature. |
+| `float? HeatLevel` | 0 to 1: a flame next to the temperature filled to this level (fuel or power left). `null` for no flame. |
+| `string? Hint`, `bool HintWarns` | A short second line (advice or status), drawn as a warning if `HintWarns`. |
+| `SetSlotCount(int)`, `IReadOnlyList<OvenSlot> Slots` | One row per oven slot, in slot order. Entries are kept while the count stays the same. |
+
+### `OvenSlot`: one row
+
+| Member | Meaning |
+|---|---|
+| `SetBaking(world, stack, OvenItemData? data)` | Fills the row the way the vanilla clay oven bakes: result and progress from the stack's `BakingProperties` (or bake-type smelting), temperatures from `data`. Works for any oven keeping an `OvenItemData` per slot. Cached: the result is only worked out again when the stack changes. `null` stack empties the row. |
+| `SetFuel(stack, left, secondsLeft)` | The slot holds fuel: a flame filled to `left` (0 to 1, 0 while unlit). |
+| `Stack`, `Result`, `Burns`, `Done`, `Progress`, `Temperature`, `BakeTemperature` | Set directly for ovens that don't bake the vanilla way. `Burns`: the next stage is burnt. `Done`: finished and nothing more will happen. `Progress`: 0 to 1 through the current stage. `BakeTemperature`: the item doesn't bake below it. |
+
+### Example
+
+```csharp
+/// <summary>Shows my oven in Cook UI's oven panel.</summary>
+public class MyOven : IOvenStation
+{
+    public string Id => "mymod:oven";
+
+    public bool Read(BlockEntity blockEntity, OvenState state)
+    {
+        if (blockEntity is not BlockEntityMyOven oven) return false;
+        var world = oven.Api.World;
+        state.Title = oven.Block.GetPlacedBlockName(world, oven.Pos);
+        state.Temperature = oven.Temperature;
+        state.Heating = oven.IsBurning;
+        state.SetSlotCount(oven.Inventory.Count);
+        for (int i = 0; i < state.Slots.Count; i++)
+        {
+            state.Slots[i].SetBaking(world, oven.Inventory[i].Itemstack, oven.BakingData[i]);
+        }
+        return true;
+    }
+}
+
+// In your Cook UI compat class:
+// api.ModLoader.GetModSystem<CookUiModSystem>().RegisterOven(new MyOven());
+```
+
+The oven API exists from Cook UI version **0.0.7**.
 
 ## Example
 
@@ -258,12 +328,15 @@ Cook UI's own support is registered through the same API (see `StartClientSide` 
 | [`CookUi/Cooking/CookingRecipeSource.cs`](CookUi/Cooking/CookingRecipeSource.cs) | A full source with servings, optional room and nutrition. Reusable for any pot-like station: `new CookingRecipeSource(capi, () => recipes)`. |
 | [`CookUi/Compat/AculinaryArtillery/SimmerRecipeSource.cs`](CookUi/Compat/AculinaryArtillery/SimmerRecipeSource.cs) | Every ingredient required, `AmountRule.SameMultiple`. |
 | [`CookUi/Compat/AculinaryArtillery/KneadingRecipeSource.cs`](CookUi/Compat/AculinaryArtillery/KneadingRecipeSource.cs) | Slots accepting several different items, `AmountRule.AtLeast`, `Batches`. |
+| [`CookUi/Oven/ClayOvenStation.cs`](CookUi/Oven/ClayOvenStation.cs) | An oven with a fuel slot, `HeatLevel` and hints. |
+| [`CookUi/Compat/StoneBakeOven/BakingSpaceStation.cs`](CookUi/Compat/StoneBakeOven/BakingSpaceStation.cs) | Another mod's oven read by reflection, with `SetBaking`. |
+| [`CookUi/Compat/ElectricalProgressive/EOvenStation.cs`](CookUi/Compat/ElectricalProgressive/EOvenStation.cs) | `HeatLevel` as power, and `Done` rows. |
 
 ## Not part of the API
 
 - **Presentation (internal, not reachable from other mods):** `RowBuilder`, `RowView`,
   `RecipeWindow`, `GuiElementRecipeRows`, `IngredientIcons`, `RecipeFormat`, `TitleBarButtons`,
-  `TooltipRenderer` in `CookUi/Core/`.
+  `TooltipRenderer` in `CookUi/Core/`, and `OvenHud`, `GuiElementOvenRows` in `CookUi/Oven/`.
 - **Public for now, but don't depend on them:** `CookingRecipePredictor` and `RecipePrediction`,
-  `CookUiConfig`, and the A Culinary Artillery compat types in `CookUi/Compat/` (the stations and
-  sources are fine to read as examples). These may become internal in a later version.
+  `CookUiConfig`, and the compat types in `CookUi/Compat/` (the stations, sources and ovens are
+  fine to read as examples). These may become internal in a later version.

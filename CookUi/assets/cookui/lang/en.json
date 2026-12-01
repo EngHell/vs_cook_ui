@@ -54,5 +54,11 @@
     "oven-item-temp": "{0}°C",
     "oven-heating": "Heating: {0}°C, bakes at {1}°C",
     "oven-baking": "Baking {0}% · {1}°C",
-    "oven-burning": "Will burn: {0}% · {1}°C"
+    "oven-burning": "Will burn: {0}% · {1}°C",
+    "oven-done": "Done · {0}°C",
+    "eoven-power": "Power: {0}/{1} W",
+    "eoven-no-power": "No power: baking paused",
+    "eoven-done": "All done: the oven switched itself off",
+    "eoven-burnt": "Burnt out: it no longer heats",
+    "stoneoven-cold": "Bakes from 100°C: keep a fire going in the oven's heat source"
 }
