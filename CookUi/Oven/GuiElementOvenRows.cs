@@ -10,9 +10,9 @@ namespace CookUi.Oven;
 /// <summary>
 /// Draws the oven panel: title, oven temperature (with a flame showing the fuel left while it
 /// burns) and one row per oven slot, "[item] → [result]" with the arrow filling as the stage
-/// bakes, like the firepit's. The firewood shares the first slot, so its row shows a flame instead.
+/// bakes, like the firepit's. A fuel slot (the clay oven's firewood) shows a flame instead.
 /// Slot backgrounds and the title are static; everything else is redrawn each frame from
-/// <see cref="OvenView"/>, which the HUD refreshes every tick.
+/// <see cref="OvenState"/>, which the HUD refreshes every tick.
 /// </summary>
 internal sealed class GuiElementOvenRows : GuiElement
 {
@@ -35,12 +35,12 @@ internal sealed class GuiElementOvenRows : GuiElement
 
     private enum Icon { Arrow, BurnArrow, Flame, HeaderFlame }
 
-    private readonly OvenView view;
+    private readonly OvenState view;
     private readonly Dictionary<(Icon, int), LoadedTexture> icons = new();
     private readonly Dictionary<string, LoadedTexture> texts = new();
     private readonly DummySlot inputSlot = new(null), resultSlot = new(null);
 
-    public GuiElementOvenRows(ICoreClientAPI capi, ElementBounds bounds, OvenView view) : base(capi, bounds)
+    public GuiElementOvenRows(ICoreClientAPI capi, ElementBounds bounds, OvenState view) : base(capi, bounds)
     {
         this.view = view;
     }
@@ -61,7 +61,7 @@ internal sealed class GuiElementOvenRows : GuiElement
         api.Gui.Text.DrawTextLine(ctx, font, view.Title, Bounds.drawX, Bounds.drawY);
 
         double size = scaled(SlotSize);
-        for (int r = 0; r < view.Rows.Length; r++)
+        for (int r = 0; r < view.Slots.Count; r++)
         {
             double y = Bounds.drawY + scaled(RowY(r));
             SlotBackground(ctx, Bounds.drawX, y, size);
@@ -81,43 +81,48 @@ internal sealed class GuiElementOvenRows : GuiElement
     {
         double x0 = Bounds.renderX, y0 = Bounds.renderY;
 
-        // Header: oven temperature, with a flame for the fuel left while it burns.
+        // Header: oven temperature, with a flame for the fuel (or power) left while it heats.
         double textX = x0;
-        if (view.Burning)
+        if (view.HeatLevel is { } flameLevel)
         {
-            var flame = IconTexture(Icon.HeaderFlame, FuelLeft());
+            var flame = IconTexture(Icon.HeaderFlame, flameLevel);
             Blit(flame, x0, y0 + scaled(26));
             textX += flame.Width + scaled(4);
         }
-        string temp = view.OvenTemp <= 25
+        string temp = view.Temperature <= 25
             ? Lang.Get("Temperature: {0}", Lang.Get("Cold"))
-            : Lang.Get("Temperature: {0}°C", (int)view.OvenTemp);
-        Blit(Text(temp, view.Burning ? Orange : White, 14, Width - HeaderIcon - 4), textX, y0 + scaled(28));
-        if (view.Hint != null) Blit(Text(view.Hint, Grey, 13, Width), x0, y0 + scaled(50));
+            : Lang.Get("Temperature: {0}°C", (int)view.Temperature);
+        Blit(Text(temp, view.Heating ? Orange : White, 14, Width - HeaderIcon - 4), textX, y0 + scaled(28));
+        if (view.Hint != null) Blit(Text(view.Hint, view.HintWarns ? Orange : Grey, 13, Width), x0, y0 + scaled(50));
 
         double size = scaled(SlotSize);
-        for (int r = 0; r < view.Rows.Length; r++)
+        for (int r = 0; r < view.Slots.Count; r++)
         {
-            var row = view.Rows[r];
+            var row = view.Slots[r];
             double y = y0 + scaled(RowY(r));
-            if (row.Input == null) continue;
+            if (row.Stack == null) continue;
 
-            RenderStack(inputSlot, row.Input, x0, y, size);
+            RenderStack(inputSlot, row.Stack, x0, y, size);
             double ax = x0 + scaled(ArrowX), tx = x0 + scaled(TextX);
 
             if (row.IsFuel)
             {
                 Blit(IconTexture(Icon.Flame, row.FuelLeft), ax, y);
-                Lines(tx, y, row.Input.GetName(), view.Burning
+                Lines(tx, y, row.Stack.GetName(), view.Heating
                     ? (Lang.Get("cookui:oven-fuel-burning", (int)Math.Ceiling(row.FuelSeconds)), Orange)
                     : (Lang.Get("cookui:oven-fuel-unlit"), Grey));
                 continue;
             }
 
-            int t = (int)row.Temp;
+            int t = (int)row.Temperature;
             (string, double[]) status;
+            if (row.Done)
+            {
+                Lines(tx, y, row.Stack.GetName(), (Lang.Get("cookui:oven-done", t), Green));
+                continue;
+            }
             if (row.Result == null) status = (Lang.Get("cookui:oven-item-temp", t), Grey);
-            else if (row.Temp < row.BakeTemp) status = (Lang.Get("cookui:oven-heating", t, (int)row.BakeTemp), Orange);
+            else if (row.Temperature < row.BakeTemperature) status = (Lang.Get("cookui:oven-heating", t, (int)row.BakeTemperature), Orange);
             else if (row.Burns) status = (Lang.Get("cookui:oven-burning", Percent(row.Progress), t), Red);
             else status = (Lang.Get("cookui:oven-baking", Percent(row.Progress), t), Green);
 
@@ -126,14 +131,8 @@ internal sealed class GuiElementOvenRows : GuiElement
                 Blit(IconTexture(row.Burns ? Icon.BurnArrow : Icon.Arrow, row.Progress), ax, y);
                 RenderStack(resultSlot, row.Result, x0 + scaled(ResultX), y, size);
             }
-            Lines(tx, y, row.Input.GetName(), status);
+            Lines(tx, y, row.Stack.GetName(), status);
         }
-    }
-
-    private float FuelLeft()
-    {
-        foreach (var row in view.Rows) if (row.IsFuel) return row.FuelLeft;
-        return 0;
     }
 
     private static int Percent(float progress) => (int)(progress * 100);

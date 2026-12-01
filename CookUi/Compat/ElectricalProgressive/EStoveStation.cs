@@ -21,16 +21,7 @@ public sealed class EStoveStation : ICookingStation
     public StationContents? GetContents(GuiDialog dialog)
     {
         if (dialog is not GuiDialogBlockEntity { Inventory: InventorySmelting inv } || !inv.HaveCookingContainer) return null;
-        if (!IsA(dialog, DialogType)) return null;
+        if (!TypeNames.IsA(dialog, DialogType)) return null;
         return new StationContents(inv[1].Itemstack, inv.CookingSlots);
-    }
-
-    private static bool IsA(object obj, string fullName)
-    {
-        for (var t = obj.GetType(); t != null; t = t.BaseType)
-        {
-            if (t.FullName == fullName) return true;
-        }
-        return false;
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using CookUi.Compat.AculinaryArtillery;
 using CookUi.Compat.ElectricalProgressive;
+using CookUi.Compat.StoneBakeOven;
 using CookUi.Oven;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
@@ -10,20 +11,28 @@ using Vintagestory.API.Common;
 namespace CookUi;
 
 /// <summary>
-/// Client-only mod: shows which recipes an open cooking station can make. Stations and recipe
-/// sources are registered through <see cref="RegisterStation"/> and <see cref="RegisterRecipeSource"/>,
-/// the same way for vanilla, for built-in mod compat and for other mods (see Core/Api.cs).
+/// Client-only mod: shows which recipes an open cooking station can make, and how the oven being
+/// looked at is baking. Stations, recipe sources and ovens are registered through
+/// <see cref="RegisterStation"/>, <see cref="RegisterRecipeSource"/> and <see cref="RegisterOven"/>,
+/// the same way for vanilla, for built-in mod compat and for other mods (see Core/Api.cs and
+/// Core/OvenApi.cs).
 /// </summary>
 public class CookUiModSystem : ModSystem
 {
     /// <summary>Station id of the vanilla firepit (pot, or any container with cooking slots).</summary>
     public const string FirepitStationId = "firepit";
 
+    /// <summary>Oven id of the vanilla clay oven.</summary>
+    public const string ClayOvenId = "clayoven";
+
     private ICoreClientAPI? capi;
     private CookUiConfig? config;
     private readonly List<ICookingStation> stations = new();
     private readonly Dictionary<string, List<IRecipeSource>> sources = new();
     private readonly Dictionary<string, RecipeWindow> windows = new();
+    /// <summary>Cook UI's own ovens first, then other mods' (asked in reverse, so theirs win).</summary>
+    private readonly List<IOvenStation> ovens = new();
+    private int builtInOvens;
     private OvenHud? ovenHud;
     private long tickListenerId;
 
@@ -53,6 +62,24 @@ public class CookUiModSystem : ModSystem
         list.Add(source);
     }
 
+    /// <summary>
+    /// Adds an oven to the oven panel. Safe to call at any point on the client. Other mods' ovens
+    /// are asked before Cook UI's own, and later ones before earlier ones, so a mod can take over a
+    /// block entity type that is already handled (a subclass of the clay oven...).
+    /// </summary>
+    public void RegisterOven(IOvenStation oven) => AddOven(oven, builtIn: false);
+
+    private void AddOven(IOvenStation oven, bool builtIn)
+    {
+        if (ovens.Any(o => o.Id == oven.Id))
+        {
+            capi?.Logger.Warning("[cookui] Oven '{0}' is already registered; ignoring the new one.", oven.Id);
+            return;
+        }
+        if (builtIn) ovens.Insert(builtInOvens++, oven);
+        else ovens.Add(oven);
+    }
+
     public override void StartClientSide(ICoreClientAPI api)
     {
         capi = api;
@@ -61,17 +88,30 @@ public class CookUiModSystem : ModSystem
         RegisterStation(new FirepitStation());
         RegisterRecipeSource(FirepitStationId, CookingRecipeSource.Vanilla(api));
 
-        var estove = api.ModLoader.IsModEnabled(EStoveStation.ModId);
-        if (estove)
+        AddOven(new ClayOvenStation(), builtIn: true);
+
+        // Stations that cook pots the firepit's way, so they take the firepit's recipe sources.
+        var potStations = new List<string> { FirepitStationId };
+
+        if (api.ModLoader.IsModEnabled(EStoveStation.ModId))
         {
             RegisterStation(new EStoveStation());
             RegisterRecipeSource(EStoveStation.StationId, CookingRecipeSource.Vanilla(api));
+            potStations.Add(EStoveStation.StationId);
+            AddOven(new EOvenStation(), builtIn: true);
+        }
+
+        if (api.ModLoader.IsModEnabled(SbOven.ModId))
+        {
+            RegisterStation(new CookingSpaceStation());
+            RegisterRecipeSource(CookingSpaceStation.StationId, CookingRecipeSource.Vanilla(api));
+            potStations.Add(CookingSpaceStation.StationId);
+            AddOven(new BakingSpaceStation(), builtIn: true);
         }
 
         if (api.ModLoader.IsModEnabled(Aca.ModId))
         {
-            RegisterRecipeSource(FirepitStationId, new SimmerRecipeSource(api));
-            if (estove) RegisterRecipeSource(EStoveStation.StationId, new SimmerRecipeSource(api));
+            foreach (var id in potStations) RegisterRecipeSource(id, new SimmerRecipeSource(api));
             RegisterStation(new MixingBowlStation());
             // The bowl doesn't care whether the pot is dirty (BlockEntityMixingBowl.GetMatchingMixingRecipe).
             RegisterRecipeSource(MixingBowlStation.StationId,
@@ -79,7 +119,7 @@ public class CookUiModSystem : ModSystem
             RegisterRecipeSource(MixingBowlStation.StationId, new KneadingRecipeSource(api));
         }
 
-        ovenHud = new OvenHud(api, config);
+        ovenHud = new OvenHud(api, config, ovens);
 
         // Cheap poll: finds open station dialogs and refreshes only when contents change.
         tickListenerId = api.Event.RegisterGameTickListener(_ => Tick(), 100);
