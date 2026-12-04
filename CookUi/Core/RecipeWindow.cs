@@ -24,6 +24,7 @@ internal sealed class RecipeWindow : HudElement
     private readonly ICookingStation station;
     private readonly IReadOnlyList<IRecipeSource> sources;
     private readonly CookUiConfig config;
+    private readonly RowBuilder rowBuilder;
 
     private GuiDialog? target;
     private string lastSignature = "";
@@ -34,12 +35,15 @@ internal sealed class RecipeWindow : HudElement
     private ElementBounds? rowsBounds;
 
     /// <param name="sources">Live list: sources registered later are picked up on the next rebuild.</param>
-    public RecipeWindow(ICoreClientAPI capi, CookUiConfig config, ICookingStation station, IReadOnlyList<IRecipeSource> sources)
+    /// <param name="stats">Live list too: extra food stats shown in tooltips.</param>
+    public RecipeWindow(ICoreClientAPI capi, CookUiConfig config, ICookingStation station,
+        IReadOnlyList<IRecipeSource> sources, IReadOnlyList<IFoodStat> stats)
         : base(capi)
     {
         this.config = config;
         this.station = station;
         this.sources = sources;
+        rowBuilder = new RowBuilder(stats);
     }
 
     public override bool Focusable => false;
@@ -165,7 +169,7 @@ internal sealed class RecipeWindow : HudElement
                 capi.Logger.Error("[cookui] {0} failed to find matches: {1}", source.GetType().Name, e);
             }
         }
-        var rows = RowBuilder.Build(matches, contents.Slots.Count);
+        var rows = rowBuilder.Build(matches, contents.Slots.Count);
         string note = Lang.Get(contents.Slots.All(s => s.Empty) ? "cookui:add-ingredient" : "cookui:no-recipe-fits");
         return (rows, note);
     }

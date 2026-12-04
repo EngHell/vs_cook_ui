@@ -37,6 +37,9 @@ public class IngredientResolver
     private readonly Dictionary<string, List<ItemStack>> wildcardCache = new();
     private readonly Dictionary<CookingRecipeIngredient, (float min, float max)?> satietyCache = new(ReferenceEqualityComparer.Instance);
 
+    private readonly Dictionary<CookingRecipeIngredient, List<ItemStack>> harmlessCache = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<CookingRecipeIngredient, List<ItemStack>?> cookedCache = new(ReferenceEqualityComparer.Instance);
+
     public IngredientResolver(IWorldAccessor world) => this.world = world;
 
     /// <summary>All concrete stacks the group accepts, wildcards expanded.</summary>
@@ -117,8 +120,37 @@ public class IngredientResolver
     }
 
     /// <summary>
+    /// The stacks worth suggesting for the group: <see cref="Stacks(CookingRecipeIngredient)"/>
+    /// without those that cost health in a meal (poisoned water...), unless all of them do.
+    /// </summary>
+    public List<ItemStack> Harmless(CookingRecipeIngredient ing, EntityAgent? entity)
+    {
+        if (harmlessCache.TryGetValue(ing, out var list)) return list;
+        var all = Stacks(ing);
+        list = all.Where(s => !(NutritionOf(world, s, ing, entity)?.Health < 0)).ToList();
+        if (list.Count == 0 || list.Count == all.Count) list = all;
+        harmlessCache[ing] = list;
+        return list;
+    }
+
+    /// <summary>What <paramref name="stack"/> becomes in the finished meal, or null if it stays as it is.</summary>
+    public static ItemStack? CookedAs(CookingRecipeIngredient ing, ItemStack stack) =>
+        ing.GetMatchingStack(stack)?.CookedStack?.ResolvedItemstack;
+
+    /// <summary><see cref="CookedAs"/> for each of <see cref="Harmless"/>, or null if none changes.</summary>
+    public List<ItemStack>? HarmlessCookedAs(CookingRecipeIngredient ing, EntityAgent? entity)
+    {
+        if (cookedCache.TryGetValue(ing, out var list)) return list;
+        var raw = Harmless(ing, entity);
+        list = raw.Select(s => CookedAs(ing, s) ?? s).ToList();
+        if (list.SequenceEqual(raw, ReferenceEqualityComparer.Instance)) list = null;
+        cookedCache[ing] = list;
+        return list;
+    }
+
+    /// <summary>
     /// Lowest and highest per-serving satiety any accepted item would add to the meal
-    /// (fresh, before spoilage), or null if none of them is food.
+    /// (fresh, before spoilage), or null if none of them adds any.
     /// </summary>
     public (float min, float max)? SatietyRange(CookingRecipeIngredient ing, EntityAgent? entity)
     {
@@ -126,7 +158,7 @@ public class IngredientResolver
         var values = Stacks(ing)
             .Select(s => NutritionOf(world, s, ing, entity)?.Satiety)
             .Where(v => v != null).Select(v => v!.Value).ToList();
-        range = values.Count == 0 ? null : (values.Min(), values.Max());
+        range = values.All(v => v == 0) ? null : (values.Min(), values.Max());
         satietyCache[ing] = range;
         return range;
     }
@@ -160,13 +192,21 @@ public class IngredientResolver
     }
 
     /// <summary>Satiety multiplier from how spoiled <paramref name="stack"/> is (1 when fresh).</summary>
-    public static float SpoilageMul(IWorldAccessor world, ItemStack stack, EntityAgent? entity)
+    public static float SpoilageMul(IWorldAccessor world, ItemStack stack, EntityAgent? entity) =>
+        SpoilageMul(world, stack, entity, GlobalConstants.FoodSpoilageSatLossMul);
+
+    /// <summary>Health multiplier from how spoiled <paramref name="stack"/> is (1 when fresh).</summary>
+    public static float HealthSpoilageMul(IWorldAccessor world, ItemStack stack, EntityAgent? entity) =>
+        SpoilageMul(world, stack, entity, GlobalConstants.FoodSpoilageHealthLossMul);
+
+    private static float SpoilageMul(IWorldAccessor world, ItemStack stack, EntityAgent? entity,
+        System.Func<float, ItemStack, EntityAgent?, float> lossMul)
     {
         try
         {
             var copy = stack.Clone();
             float level = copy.Collectible.UpdateAndGetTransitionState(world, new DummySlot(copy), EnumTransitionType.Perish)?.TransitionLevel ?? 0f;
-            return GlobalConstants.FoodSpoilageSatLossMul(level, copy, entity);
+            return lossMul(level, copy, entity);
         }
         catch (Exception)
         {

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using CookUi.Compat.AculinaryArtillery;
 using CookUi.Compat.ElectricalProgressive;
+using CookUi.Compat.HydrateOrDiedrate;
 using CookUi.Compat.StoneBakeOven;
 using CookUi.Oven;
 using Vintagestory.API.Client;
@@ -29,6 +30,7 @@ public class CookUiModSystem : ModSystem
     private CookUiConfig? config;
     private readonly List<ICookingStation> stations = new();
     private readonly Dictionary<string, List<IRecipeSource>> sources = new();
+    private readonly List<IFoodStat> foodStats = new();
     private readonly Dictionary<string, RecipeWindow> windows = new();
     /// <summary>Cook UI's own ovens first, then other mods' (asked in reverse, so theirs win).</summary>
     private readonly List<IOvenStation> ovens = new();
@@ -60,6 +62,20 @@ public class CookUiModSystem : ModSystem
     {
         if (!sources.TryGetValue(stationId, out var list)) sources[stationId] = list = new List<IRecipeSource>();
         list.Add(source);
+    }
+
+    /// <summary>
+    /// Adds something food gives besides satiety and health (hydration...), shown in the recipe
+    /// panel's tooltips on every station. Safe to call at any point on the client.
+    /// </summary>
+    public void RegisterFoodStat(IFoodStat stat)
+    {
+        if (foodStats.Any(s => s.Id == stat.Id))
+        {
+            capi?.Logger.Warning("[cookui] Food stat '{0}' is already registered; ignoring the new one.", stat.Id);
+            return;
+        }
+        foodStats.Add(stat);
     }
 
     /// <summary>
@@ -119,6 +135,8 @@ public class CookUiModSystem : ModSystem
             RegisterRecipeSource(MixingBowlStation.StationId, new KneadingRecipeSource(api));
         }
 
+        if (api.ModLoader.IsModEnabled(HydrationStat.ModId)) RegisterFoodStat(new HydrationStat());
+
         ovenHud = new OvenHud(api, config, ovens);
 
         // Cheap poll: finds open station dialogs and refreshes only when contents change.
@@ -134,7 +152,7 @@ public class CookUiModSystem : ModSystem
             {
                 // Created lazily, so stations registered by other mods at any time are picked up.
                 if (!sources.TryGetValue(station.Id, out var list)) sources[station.Id] = list = new List<IRecipeSource>();
-                windows[station.Id] = window = new RecipeWindow(capi, config, station, list);
+                windows[station.Id] = window = new RecipeWindow(capi, config, station, list, foodStats);
             }
             try
             {

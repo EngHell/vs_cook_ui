@@ -32,8 +32,12 @@ internal static class RecipeFormat
 
     public static string Round(float v) => Math.Round(v).ToString(CultureInfo.CurrentCulture);
 
+    /// <summary>"+1.5" or "-20".</summary>
+    public static string Signed(float v) => v.ToString("+0.##;-0.##;0", CultureInfo.CurrentCulture);
+
+    /// <summary>"40–60"; spelled "-50 … 20" when negative, so the dash isn't taken for a minus.</summary>
     public static string Range(float min, float max) =>
-        Math.Round(min) == Math.Round(max) ? Round(min) : Round(min) + "–" + Round(max);
+        Math.Round(min) == Math.Round(max) ? Round(min) : Round(min) + (min < 0 ? " … " : "–") + Round(max);
 
     /// <summary>Non-empty stacks of <paramref name="slots"/>, in order.</summary>
     public static ItemStack[] Stacks(IEnumerable<ItemSlot> slots) =>

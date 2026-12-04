@@ -77,12 +77,21 @@ public sealed class CookingRecipeSource : IRecipeSource
         {
             int j = CookingRecipePredictor.AssignedIngredient(ingredients, counts, stack);
             if (j >= 0) counts[j]++;
-            float? sat = null;
+            float? sat = null, health = null;
             var props = IngredientResolver.NutritionOf(capi.World, stack, j >= 0 ? ingredients[j] : null, entity);
             if (props != null)
             {
-                sat = props.Satiety * IngredientResolver.SpoilageMul(capi.World, stack, entity);
-                nutrition.AddConfirmed(props.FoodCategory, sat.Value);
+                // Some items are food without satiety (water with Hydrate or Diedrate): nothing to show.
+                if (props.Satiety != 0)
+                {
+                    sat = props.Satiety * IngredientResolver.SpoilageMul(capi.World, stack, entity);
+                    nutrition.AddConfirmed(props.FoodCategory, sat.Value);
+                }
+                if (props.Health != 0)
+                {
+                    health = props.Health * IngredientResolver.HealthSpoilageMul(capi.World, stack, entity);
+                    nutrition.Health += health.Value;
+                }
             }
             mealContents.Add(stack);
             slots.Add(new IngredientSlot
@@ -90,6 +99,8 @@ public sealed class CookingRecipeSource : IRecipeSource
                 Role = SlotRole.Filled,
                 Stack = stack.Clone(),
                 Satiety = sat,
+                Health = health,
+                CookedAs = j >= 0 ? IngredientResolver.CookedAs(ingredients[j], stack) : null,
                 AmountWrong = servings != null && !RecipeFormat.IsLiquid(stack) && stack.StackSize != servings,
             });
         }
@@ -127,7 +138,7 @@ public sealed class CookingRecipeSource : IRecipeSource
 
     private IngredientOption Option(CookingRecipeIngredient ing, int? servings, EntityAgent? entity, int? limit)
     {
-        var accepts = Resolver.Stacks(ing);
+        var accepts = Resolver.Harmless(ing, entity);
         int? amount = null;
         if (servings != null)
         {
@@ -139,6 +150,7 @@ public sealed class CookingRecipeSource : IRecipeSource
         return new IngredientOption
         {
             Accepts = accepts,
+            CookedAs = Resolver.HarmlessCookedAs(ing, entity),
             TypeCode = ing.TypeName,
             Amount = amount,
             Limit = limit,

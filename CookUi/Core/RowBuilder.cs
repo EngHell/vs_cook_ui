@@ -12,10 +12,15 @@ namespace CookUi;
 /// choice lives here: ordering, icons and their rotation, mosaics, amount labels, colours and
 /// all tooltip text. Sources have no say in any of it.
 /// </summary>
-internal static class RowBuilder
+internal sealed class RowBuilder
 {
+    private readonly IReadOnlyList<IFoodStat> stats;
+
+    /// <param name="stats">Extra food stats to show next to satiety; may grow later.</param>
+    public RowBuilder(IReadOnlyList<IFoodStat> stats) => this.stats = stats;
+
     /// <summary>Rows for <paramref name="matches"/>, best first, each exactly <paramref name="slotCount"/> wide.</summary>
-    public static List<RowView> Build(IEnumerable<RecipeMatch> matches, int slotCount) =>
+    public List<RowView> Build(IEnumerable<RecipeMatch> matches, int slotCount) =>
         matches
             .OrderBy(m => Rank(m.State))
             .ThenBy(m => m.Slots.Count(s => s.Role == SlotRole.Required))
@@ -32,9 +37,10 @@ internal static class RowBuilder
 
     private static string ResultName(RecipeMatch m) => m.Name ?? IngredientResolver.SafeName(m.Output);
 
-    private static RowView Row(RecipeMatch m, int slotCount)
+    private RowView Row(RecipeMatch m, int slotCount)
     {
         var slots = new List<SlotView>();
+        bool meal = m.Nutrition != null;
         var source = m.Slots.Take(slotCount).ToList();
         for (int i = 0; i < source.Count; i++)
         {
@@ -42,16 +48,16 @@ internal static class RowBuilder
             switch (slot.Role)
             {
                 case SlotRole.Filled:
-                    slots.Add(Filled(slot));
+                    slots.Add(Filled(slot, meal));
                     break;
                 case SlotRole.Required:
-                    slots.Add(Required(slot.Options));
+                    slots.Add(Required(slot.Options, meal));
                     break;
                 default:
                     // Optional slots offering the same choice are laid out together.
                     int end = i + 1;
                     while (end < source.Count && source[end].Role == SlotRole.Optional && source[end].Options == slot.Options) end++;
-                    slots.AddRange(OptionalRun(slot.Options, end - i));
+                    slots.AddRange(OptionalRun(slot.Options, end - i, meal));
                     i = end - 1;
                     break;
             }
@@ -61,11 +67,20 @@ internal static class RowBuilder
         return new RowView { Result = Result(m), State = m.State, Ingredients = slots };
     }
 
-    private static SlotView Filled(IngredientSlot slot)
+    private SlotView Filled(IngredientSlot slot, bool meal)
     {
         if (slot.Stack == null) return SlotView.Empty();
         var tooltip = new StringBuilder(IngredientResolver.SafeName(slot.Stack));
         if (slot.Satiety is { } sat) tooltip.Append('\n').Append(Lang.Get("cookui:sat-each", RecipeFormat.Round(sat)));
+        if (slot.Health is { } hp && hp != 0) tooltip.Append('\n').Append(Lang.Get("cookui:health-each", RecipeFormat.Signed(hp)));
+        if (meal)
+        {
+            foreach (var stat in stats)
+            {
+                float v = stat.Amount(slot.CookedAs ?? slot.Stack);
+                if (v != 0) tooltip.Append('\n').Append(Lang.Get("cookui:stat-each", stat.Name, RecipeFormat.Round(v)));
+            }
+        }
         if (slot.AmountPerBatch is { } per) tooltip.Append('\n').Append(Lang.Get("cookui:per-batch", RecipeFormat.AmountOf(slot.Stack, per)));
         return new SlotView
         {
@@ -78,10 +93,10 @@ internal static class RowBuilder
     }
 
     /// <summary>A still-needed slot: one kind (rotating through its categories) or any of several kinds.</summary>
-    private static SlotView Required(List<IngredientOption>? options)
+    private SlotView Required(List<IngredientOption>? options, bool meal)
     {
         if (options == null || options.Count == 0) return new SlotView { Kind = SlotKind.Required };
-        if (options.Count == 1) return Ghost(SlotKind.Required, options[0]);
+        if (options.Count == 1) return Ghost(SlotKind.Required, options[0], meal);
 
         // Several kinds: rotate through one icon per kind, each listed with its amount.
         var icons = new List<ItemStack>();
@@ -113,7 +128,7 @@ internal static class RowBuilder
     /// own slot, each slot shows one kind (round-robin, within each kind's limit); otherwise every
     /// slot accepts any kind and draws a small mosaic of them.
     /// </summary>
-    private static IEnumerable<SlotView> OptionalRun(List<IngredientOption>? options, int count)
+    private IEnumerable<SlotView> OptionalRun(List<IngredientOption>? options, int count, bool meal)
     {
         if (options == null || options.Count == 0)
         {
@@ -135,7 +150,7 @@ internal static class RowBuilder
                     left[i]--;
                     made++;
                     added = true;
-                    yield return Ghost(SlotKind.Optional, options[i]);
+                    yield return Ghost(SlotKind.Optional, options[i], meal);
                 }
             }
             for (; made < count; made++) yield return SlotView.Empty();
@@ -143,7 +158,7 @@ internal static class RowBuilder
         }
 
         // No corner amount on mosaic slots (it would cover the "+N" cell): each line carries its own.
-        var choices = options.Select(o => Ghost(SlotKind.Optional, o)).ToList();
+        var choices = options.Select(o => Ghost(SlotKind.Optional, o, meal)).ToList();
         var tooltip = new StringBuilder(Lang.Get("cookui:slot-optional-any"));
         for (int i = 0; i < options.Count; i++)
         {
@@ -163,21 +178,95 @@ internal static class RowBuilder
     }
 
     /// <summary>A shadow icon for one kind of ingredient.</summary>
-    private static SlotView Ghost(SlotKind kind, IngredientOption opt)
+    private SlotView Ghost(SlotKind kind, IngredientOption opt, bool meal)
     {
         var info = IngredientIcons.Describe(opt);
         bool rotates = info.Categories.Count > 1;
         var tooltip = new StringBuilder(Lang.Get(kind == SlotKind.Required ? "cookui:slot-needed" : "cookui:slot-optional", info.Label));
         if (opt.Satiety is { } s) tooltip.Append('\n').Append(Lang.Get("cookui:sat-each", RecipeFormat.Range(s.min, s.max)));
+        if (meal)
+        {
+            foreach (var stat in stats)
+            {
+                if (StatRange(stat, opt, opt.Accepts) is { } r)
+                    tooltip.Append('\n').Append(Lang.Get("cookui:stat-each", stat.Name, RecipeFormat.Range(r.min, r.max)));
+            }
+        }
         return new SlotView
         {
             Kind = kind,
             Icon = info.Icon,
             Cycle = rotates ? info.Categories.Select(c => c.Icon).ToList() : null,
-            Categories = rotates ? info.Categories.Select(c => c.Name).ToList() : null,
+            Categories = rotates ? info.Categories.Select(c => meal ? WithStats(c, opt) : c.Name).ToList() : null,
             Tooltip = tooltip.ToString(),
             Count = Amount(opt, info),
         };
+    }
+
+    /// <summary>"Rain Water · Hydration 750", so the kinds can be compared.</summary>
+    private string WithStats(IngredientCategory category, IngredientOption opt)
+    {
+        string text = category.Name;
+        foreach (var stat in stats)
+        {
+            if (StatRange(stat, opt, category.Items) is { } r)
+                text = Lang.Get("cookui:stat-choice", text, stat.Name, RecipeFormat.Range(r.min, r.max));
+        }
+        return text;
+    }
+
+    /// <summary>
+    /// Least and most of <paramref name="stat"/> that <paramref name="items"/> (from the option's
+    /// Accepts) add to one serving, or null if none adds any.
+    /// </summary>
+    private static (float min, float max)? StatRange(IFoodStat stat, IngredientOption opt, List<ItemStack> items)
+    {
+        if (items.Count == 0) return null;
+        float min = float.MaxValue, max = float.MinValue;
+        foreach (var item in items)
+        {
+            int at = opt.CookedAs == null ? -1 : opt.Accepts.FindIndex(s => ReferenceEquals(s, item));
+            float v = stat.Amount(at >= 0 && at < opt.CookedAs!.Count ? opt.CookedAs[at] : item);
+            min = Math.Min(min, v);
+            max = Math.Max(max, v);
+        }
+        return min == 0 && max == 0 ? null : (min, max);
+    }
+
+    /// <summary>Stat lines of a result: per serving of a meal, else per litre or item of what it makes.</summary>
+    private void AppendStats(StringBuilder sb, RecipeMatch m)
+    {
+        foreach (var stat in stats)
+        {
+            if (m.Nutrition == null)
+            {
+                float v = stat.Amount(m.Output);
+                if (v != 0) sb.Append('\n').Append(Lang.Get(
+                    RecipeFormat.IsLiquid(m.Output) ? "cookui:stat-per-litre" : "cookui:stat-per-item", stat.Name, RecipeFormat.Round(v)));
+                continue;
+            }
+
+            float min = 0, max = 0;
+            bool needed = false;
+            foreach (var slot in m.Slots)
+            {
+                if (slot.Role == SlotRole.Filled && slot.Stack != null)
+                {
+                    float v = stat.Amount(slot.CookedAs ?? slot.Stack);
+                    min += v;
+                    max += v;
+                }
+                else if (slot.Role == SlotRole.Required && slot.Options is { Count: > 0 } options)
+                {
+                    needed = true;
+                    var ranges = options.Select(o => StatRange(stat, o, o.Accepts) ?? (min: 0f, max: 0f)).ToList();
+                    min += ranges.Min(r => r.min);
+                    max += ranges.Max(r => r.max);
+                }
+            }
+            if (min == 0 && max == 0) continue;
+            sb.Append('\n').Append(Lang.Get(needed ? "cookui:stat-finished" : "cookui:stat-each", stat.Name, RecipeFormat.Range(min, max)));
+        }
     }
 
     private static string? Amount(IngredientOption opt, IngredientInfo info)
@@ -187,7 +276,7 @@ internal static class RowBuilder
         return like == null ? amount.ToString() : RecipeFormat.AmountOf(like, amount);
     }
 
-    private static SlotView Result(RecipeMatch m)
+    private SlotView Result(RecipeMatch m)
     {
         var icon = m.Output.Clone();
         icon.StackSize = 1;
@@ -212,6 +301,7 @@ internal static class RowBuilder
 
         var tooltip = new StringBuilder(ResultName(m)).Append('\n').Append(status);
         if (m.Nutrition is { IsEmpty: false } n) AppendNutrition(tooltip, m, n);
+        AppendStats(tooltip, m);
 
         return new SlotView
         {
@@ -246,6 +336,7 @@ internal static class RowBuilder
             sb.Append('\n').Append(Lang.Get("nutrition-facts-line-satiety", cat, RecipeFormat.Round(kv.Value)));
         }
 
+        if (n.Health != 0) sb.Append('\n').Append(Lang.Get("cookui:health-each", RecipeFormat.Signed(n.Health)));
         if (n.OptionalMax > 0) sb.Append('\n').Append(Lang.Get("cookui:sat-extras", RecipeFormat.Round(n.OptionalMax)));
     }
 }
