@@ -38,7 +38,74 @@ public sealed class SimmerRecipeSource : IRecipeSource
         {
             if (Analyze(recipe, stacks, slotCount) is { } m) matches.Add(m);
         }
-        return matches;
+        return MergeVariants(matches);
+    }
+
+    /// <summary>
+    /// Joins recipes that only differ in what one missing slot takes into one row whose slot accepts
+    /// any of them. Hydrate or Diedrate copies every recipe with water once per kind of water.
+    /// </summary>
+    private static List<RecipeMatch> MergeVariants(List<RecipeMatch> matches)
+    {
+        var result = new List<RecipeMatch>();
+        var byOutput = new Dictionary<string, List<(RecipeMatch match, int slot)>>();
+        foreach (var m in matches)
+        {
+            if (m.State != MatchState.Missing)
+            {
+                result.Add(m);
+                continue;
+            }
+            string key = m.Output.Collectible.Code + "x" + m.Output.StackSize;
+            if (!byOutput.TryGetValue(key, out var rows)) byOutput[key] = rows = new();
+
+            bool merged = false;
+            for (int i = 0; i < rows.Count && !merged; i++)
+            {
+                var (into, slot) = rows[i];
+                int at = OnlyDifference(into, m, slot);
+                if (at < 0) continue;
+                var old = into.Slots[at].Options![0];
+                var extra = m.Slots[at].Options![0].Accepts;
+                into.Slots[at].Options = new List<IngredientOption>
+                {
+                    new()
+                    {
+                        Accepts = old.Accepts.Concat(extra.Where(e => old.Accepts.All(o => o.Collectible != e.Collectible))).ToList(),
+                        TypeCode = old.TypeCode,
+                        Amount = old.Amount,
+                    },
+                };
+                rows[i] = (into, at);
+                merged = true;
+            }
+            if (merged) continue;
+            rows.Add((m, -1));
+            result.Add(m);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The one missing slot where the matches accept different items in the same amount, else -1.
+    /// Once a row was merged at <paramref name="mergedSlot"/>, only that slot may differ.
+    /// </summary>
+    private static int OnlyDifference(RecipeMatch a, RecipeMatch b, int mergedSlot)
+    {
+        if (a.Slots.Count != b.Slots.Count) return -1;
+        int at = -1;
+        for (int i = 0; i < a.Slots.Count; i++)
+        {
+            var (x, y) = (a.Slots[i], b.Slots[i]);
+            if (x.Role != y.Role || x.AmountPerBatch != y.AmountPerBatch || x.AmountWrong != y.AmountWrong) return -1;
+            if (x.Role == SlotRole.Filled) continue;
+            var (ox, oy) = (x.Options![0], y.Options![0]);
+            if (ox.Amount != oy.Amount) return -1;
+            if (i != mergedSlot && ox.Accepts.Select(s => s.Collectible).SequenceEqual(oy.Accepts.Select(s => s.Collectible))) continue;
+            if (at >= 0 || (mergedSlot >= 0 && i != mergedSlot)) return -1;
+            at = i;
+        }
+        return at;
     }
 
     /// <summary>One stack that simmers by itself (mirrors BlockSaucepan.CanSmelt).</summary>

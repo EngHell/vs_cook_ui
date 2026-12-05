@@ -20,6 +20,8 @@ internal class GuiElementRecipeRows : GuiElement
     public const double SlotGap = 4;
     public const double SeparatorGap = 14;
     public const double RowGap = 6;
+    /// <summary>Most kinds a tooltip lists at once; longer lists scroll with the rotating icon.</summary>
+    private const int MaxListed = 8;
     /// <summary>How long each icon of a rotating slot stays up.</summary>
     private const float CycleSeconds = 1f;
 
@@ -32,16 +34,22 @@ internal class GuiElementRecipeRows : GuiElement
     private readonly Dictionary<string, LoadedTexture> textCache = new();
     private readonly TooltipRenderer tooltip;
     private readonly Dictionary<ItemStack, ItemSlot> slotCache = new(ReferenceEqualityComparer.Instance);
-    private LoadedTexture? slotTex, readyTex, warnTex, sepTex;
+    private LoadedTexture? slotTex, readyTex, warnTex, hoverTex, sepTex;
     private SlotView? hover;
+    /// <summary>Slot under the mouse, tooltip or not; clicks go to it.</summary>
+    private SlotView? pointed;
+    private readonly Action<SlotView> onClick;
     /// <summary>Drives rotating icons; paused while the mouse is over a recipe row.</summary>
     private float cycleClock;
     private int cycleFrame;
 
     /// <param name="clipBounds">Visible (scrolled) area; slots outside it don't react to the mouse.</param>
-    public GuiElementRecipeRows(ICoreClientAPI capi, ElementBounds bounds, ElementBounds clipBounds, List<RowView> rows, int slotCount)
+    /// <param name="onClick">Called with a clicked slot that has <see cref="SlotView.Variants"/> to list.</param>
+    public GuiElementRecipeRows(ICoreClientAPI capi, ElementBounds bounds, ElementBounds clipBounds, List<RowView> rows,
+        int slotCount, Action<SlotView> onClick)
         : base(capi, bounds)
     {
+        this.onClick = onClick;
         this.rows = rows;
         this.slotCount = slotCount;
         this.clipBounds = clipBounds;
@@ -63,6 +71,7 @@ internal class GuiElementRecipeRows : GuiElement
         slotTex = SlotTexture(size, null);
         readyTex = SlotTexture(size, new[] { 0.5, 0.82, 0.5, 0.9 });
         warnTex = SlotTexture(size, new[] { 0.88, 0.63, 0.31, 0.9 });
+        hoverTex = SlotTexture(size, new[] { 1.0, 0.8, 0.3, 1.0 });
 
         int w = Math.Max(2, (int)scaled(1.5));
         using var sepSurface = new ImageSurface(Format.Argb32, w, size);
@@ -104,6 +113,7 @@ internal class GuiElementRecipeRows : GuiElement
         int mx = api.Input.MouseX, my = api.Input.MouseY;
         bool mouseInView = clipBounds.PointInside(mx, my);
         hover = null;
+        pointed = null;
 
         // Hovering a recipe freezes the rotation so the icons hold still while the tooltip is read.
         bool overRow = mouseInView && OverAnyRow(mx, my);
@@ -131,6 +141,11 @@ internal class GuiElementRecipeRows : GuiElement
                 _ => slotTex,
             };
             double mealX = Bounds.renderX + scaled(SlotX(-1));
+            if (mouseInView && Inside(mealX, y, size, mx, my))
+            {
+                bg = hoverTex;
+                pointed = row.Result;
+            }
             Blit(bg, mealX, y);
             if (sepTex != null) Blit(sepTex, Bounds.renderX + scaled(SlotSize + SeparatorGap / 2) - sepTex.Width / 2.0, y);
 
@@ -141,12 +156,24 @@ internal class GuiElementRecipeRows : GuiElement
             for (int i = 0; i < slotCount; i++)
             {
                 double x = Bounds.renderX + scaled(SlotX(i));
-                Blit(slotTex, x, y);
+                bool over = mouseInView && Inside(x, y, size, mx, my);
+                Blit(over ? hoverTex : slotTex, x, y);
                 if (i >= row.Ingredients.Count) continue;
+                if (over) pointed = row.Ingredients[i];
                 t = RenderSlot(row.Ingredients[i], x, y, size, mx, my);
                 if (mouseInView) hover ??= t;
             }
         }
+    }
+
+    private static bool Inside(double x, double y, double size, int mx, int my) =>
+        mx >= x && mx < x + size && my >= y && my < y + size;
+
+    public override void OnMouseDownOnElement(ICoreClientAPI api, MouseEvent args)
+    {
+        if (args.Button != EnumMouseButton.Left || pointed is not { Variants: not null, VariantCount: > 1 } view) return;
+        args.Handled = true;
+        onClick(view);
     }
 
     private bool OverAnyRow(int mx, int my)
@@ -180,11 +207,19 @@ internal class GuiElementRecipeRows : GuiElement
         if (view.Categories is { Count: > 1 } cats)
         {
             int current = view.Cycle is { Count: > 1 } cycle ? cycleFrame % cycle.Count : 0;
-            for (int i = 0; i < cats.Count; i++)
+            // A window of the list that keeps the current kind in view.
+            int count = Math.Min(cats.Count, MaxListed);
+            int start = Math.Clamp(current - count / 2, 0, cats.Count - count);
+            if (start > 0) lines.Add(new TooltipLine(Lang.Get("cookui:list-more", start), Muted: true));
+            for (int i = start; i < start + count; i++)
             {
-                lines.Add(new TooltipLine("- " + cats[i], i == current));
+                lines.Add(new TooltipLine("- " + cats[i], i == current, view.CategoryValues?[i]));
             }
+            int after = cats.Count - start - count;
+            if (after > 0) lines.Add(new TooltipLine(Lang.Get("cookui:list-more", after), Muted: true));
         }
+        if (view.Variants != null && view.VariantCount > 1)
+            lines.Add(new TooltipLine(Lang.Get("cookui:variants-click", view.VariantCount), Muted: true));
         return lines;
     }
 
@@ -282,6 +317,7 @@ internal class GuiElementRecipeRows : GuiElement
         slotTex?.Dispose();
         readyTex?.Dispose();
         warnTex?.Dispose();
+        hoverTex?.Dispose();
         sepTex?.Dispose();
     }
 }

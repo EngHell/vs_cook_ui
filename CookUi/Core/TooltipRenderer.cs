@@ -7,17 +7,24 @@ using Vintagestory.API.Client;
 
 namespace CookUi;
 
-/// <summary>One block of tooltip text; highlighted lines are drawn in gold.</summary>
-internal readonly record struct TooltipLine(string Text, bool Highlight = false);
+/// <summary>
+/// One block of tooltip text; highlighted lines are drawn in gold, muted ones in grey.
+/// <paramref name="Value"/> is drawn right-aligned in a column of its own.
+/// </summary>
+internal readonly record struct TooltipLine(string Text, bool Highlight = false, string? Value = null, bool Muted = false);
 
 /// <summary>
-/// Small text popup drawn next to the mouse: one box, lines word-wrapped, highlighted ones in gold.
+/// Small text popup drawn next to the mouse: one box, lines word-wrapped, highlighted ones in gold,
+/// values lined up on the right.
 /// Cached until its text changes.
 /// </summary>
 internal sealed class TooltipRenderer : IDisposable
 {
     private static readonly double[] Gold = { 1.0, 0.8, 0.3, 1.0 };
+    private static readonly double[] Grey = { 0.65, 0.65, 0.65, 1.0 };
     private const double Padding = 6;
+    /// <summary>Space between the text and the value column.</summary>
+    private const double ColumnGap = 14;
     private const double MaxWidth = 260;
 
     private readonly ICoreClientAPI capi;
@@ -32,7 +39,7 @@ internal sealed class TooltipRenderer : IDisposable
     public void Render(IReadOnlyList<TooltipLine>? lines, int mx, int my)
     {
         if (lines == null || lines.Count == 0) return;
-        string newKey = string.Join("\n", lines.Select(l => (l.Highlight ? "*" : " ") + l.Text));
+        string newKey = string.Join("\n", lines.Select(l => (l.Highlight ? "*" : l.Muted ? "~" : " ") + l.Text + "\t" + l.Value));
         if (newKey != key)
         {
             tex?.Dispose();
@@ -51,23 +58,37 @@ internal sealed class TooltipRenderer : IDisposable
     {
         var white = CairoFont.WhiteSmallText();
         var gold = CairoFont.WhiteSmallText().WithColor(Gold);
+        var grey = CairoFont.WhiteSmallText().WithColor(Grey);
         double pad = GuiElement.scaled(Padding);
-        double maxWidth = GuiElement.scaled(MaxWidth);
         double lineHeight = capi.Gui.Text.GetLineHeight(white);
 
-        // Wrap every block into physical lines, remembering which font draws each.
-        var rows = new List<(string text, CairoFont font)>();
+        // The value column takes what it needs; the text wraps in the rest.
+        double valueWidth = lines.Where(l => l.Value != null)
+            .Select(l => (l.Highlight ? gold : white).GetTextExtents(l.Value!).XAdvance).DefaultIfEmpty(0).Max();
+        double gap = valueWidth > 0 ? GuiElement.scaled(ColumnGap) : 0;
+        double maxWidth = GuiElement.scaled(MaxWidth) - valueWidth - gap;
+
+        // Wrap every block into physical lines, remembering which font draws each; a value goes on
+        // its line's first row.
+        var rows = new List<(string text, CairoFont font, string? value)>();
         foreach (var line in lines)
         {
-            var font = line.Highlight ? gold : white;
+            var font = line.Highlight ? gold : line.Muted ? grey : white;
+            string? value = line.Value;
             foreach (var part in line.Text.Split('\n'))
             {
-                foreach (var wrapped in Wrap(font, part, maxWidth)) rows.Add((wrapped, font));
+                foreach (var wrapped in Wrap(font, part, maxWidth))
+                {
+                    rows.Add((wrapped, font, value));
+                    value = null;
+                }
             }
         }
 
-        double textWidth = rows.Count == 0 ? 0 : rows.Max(r => r.font.GetTextExtents(r.text).XAdvance);
-        int w = (int)Math.Ceiling(textWidth + 2 * pad);
+        // Rows with a value need room for it; the others may run under the value column.
+        double contentWidth = rows.Count == 0 ? 0 : rows.Max(r =>
+            r.font.GetTextExtents(r.text).XAdvance + (r.value != null ? gap + valueWidth : 0));
+        int w = (int)Math.Ceiling(contentWidth + 2 * pad);
         int h = (int)Math.Ceiling(rows.Count * lineHeight + 2 * pad);
 
         using var surface = new ImageSurface(Format.Argb32, w, h);
@@ -81,10 +102,15 @@ internal sealed class TooltipRenderer : IDisposable
             ctx.Stroke();
 
             double y = pad;
-            foreach (var (text, font) in rows)
+            foreach (var (text, font, value) in rows)
             {
                 font.SetupContext(ctx);
                 capi.Gui.Text.DrawTextLine(ctx, font, text, pad, y);
+                if (value != null)
+                {
+                    double vx = w - pad - font.GetTextExtents(value).XAdvance;
+                    capi.Gui.Text.DrawTextLine(ctx, font, value, vx, y);
+                }
                 y += lineHeight;
             }
         }

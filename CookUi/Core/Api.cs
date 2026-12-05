@@ -51,6 +51,26 @@ public interface IRecipeSource
     IReadOnlyList<RecipeMatch> FindMatches(StationContents contents);
 }
 
+/// <summary>
+/// Something food gives besides satiety and health, added by a mod (hydration...). Shown for
+/// ingredients, finished meals and other results on every station.
+/// </summary>
+public interface IFoodStat
+{
+    /// <summary>Unique id, e.g. "mymod:hydration".</summary>
+    string Id { get; }
+
+    /// <summary>Localized, capitalized name ("Hydration").</summary>
+    string Name { get; }
+
+    /// <summary>
+    /// What one serving of a meal gets from containing <paramref name="stack"/> (as it is once
+    /// cooked), and what one item, or one litre if it's a liquid, gives by itself. 0 for nothing.
+    /// The stack size means nothing here. Called for every item a recipe accepts; keep it cheap.
+    /// </summary>
+    float Amount(ItemStack stack);
+}
+
 /// <summary>How far the contents are from making a recipe.</summary>
 public enum MatchState
 {
@@ -120,6 +140,10 @@ public sealed class IngredientSlot
     public bool AmountWrong;
     /// <summary>Filled: satiety it adds to one serving.</summary>
     public float? Satiety;
+    /// <summary>Filled: health it adds to (or, negative, takes from) one serving.</summary>
+    public float? Health;
+    /// <summary>Filled: what <see cref="Stack"/> is in the finished meal (raw meat cooks...), if it changes.</summary>
+    public ItemStack? CookedAs;
     /// <summary>
     /// Required/Optional: what may go here. Optional slots offering the same choice should share
     /// one list instance; Cook UI then decides how to lay them out together.
@@ -132,12 +156,16 @@ public sealed class IngredientOption
 {
     /// <summary>Every item accepted (wildcards expanded). Return the same list instance each time where possible.</summary>
     public required List<ItemStack> Accepts;
+    /// <summary>What each item of <see cref="Accepts"/> is in the finished meal, in the same order; null if none changes.</summary>
+    public List<ItemStack>? CookedAs;
     /// <summary>Group type code ("vegetable", "meat") used to name groups of several items.</summary>
     public string? TypeCode;
     /// <summary>Amount needed, in items (liquids in portions), if known.</summary>
     public int? Amount;
     /// <summary>Optional slots: at most this many of this kind fit.</summary>
     public int? Limit;
+    /// <summary>Satiety each item of <see cref="Accepts"/> adds to one serving, in the same order; null where none.</summary>
+    public List<float?>? SatietyEach;
     /// <summary>Lowest and highest satiety per serving any accepted item adds.</summary>
     public (float min, float max)? Satiety;
 }
@@ -148,6 +176,8 @@ public sealed class MealNutrition
     public readonly Dictionary<EnumFoodCategory, float> ByCategory = new();
     public float Confirmed;
     public float NeededMin, NeededMax;
+    /// <summary>Health one serving gives (or, negative, takes) from what's in.</summary>
+    public float Health;
     /// <summary>Most the optional room could add.</summary>
     public float OptionalMax;
 
@@ -164,5 +194,5 @@ public sealed class MealNutrition
         NeededMax += r.max;
     }
 
-    public bool IsEmpty => ByCategory.Count == 0 && NeededMax <= 0 && OptionalMax <= 0;
+    public bool IsEmpty => ByCategory.Count == 0 && NeededMax <= 0 && OptionalMax <= 0 && Health == 0;
 }

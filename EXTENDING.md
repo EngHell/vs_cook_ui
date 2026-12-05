@@ -7,6 +7,7 @@ is. Other client mods can add:
 
 - **stations** (a dialog to attach the recipe panel to),
 - **recipe sources** (recipes for a station, new or existing),
+- **food stats** (something food gives besides satiety, like hydration; see [`IFoodStat`](#ifoodstat)),
 - **ovens** (a block the oven panel reads; see [Ovens](#ovens-ovenapics)).
 
 The split is strict:
@@ -25,7 +26,7 @@ Every station, vanilla or modded, therefore looks and reads the same.
 |---|---|
 | [`CookUi/Core/Api.cs`](CookUi/Core/Api.cs) | The contract: interfaces you implement and the data you return |
 | [`CookUi/Core/OvenApi.cs`](CookUi/Core/OvenApi.cs) | The oven panel's contract: `IOvenStation`, `OvenState`, `OvenSlot` |
-| [`CookUi/CookUiModSystem.cs`](CookUi/CookUiModSystem.cs) | Registration: `RegisterStation`, `RegisterRecipeSource`, `RegisterOven`, `FirepitStationId`, `ClayOvenId` |
+| [`CookUi/CookUiModSystem.cs`](CookUi/CookUiModSystem.cs) | Registration: `RegisterStation`, `RegisterRecipeSource`, `RegisterFoodStat`, `RegisterOven`, `FirepitStationId`, `ClayOvenId` |
 | [`CookUi/Core/IngredientResolver.cs`](CookUi/Core/IngredientResolver.cs) | Optional data helpers: wildcard expansion and satiety |
 
 Anything not listed here or under [Reference implementations](#reference-implementations) is
@@ -77,6 +78,8 @@ Several sources can serve one station. Cook UI merges and sorts their matches.
 | `int? AmountPerBatch` | Filled | How much of it one batch uses, in items. |
 | `bool AmountWrong` | Filled | The amount doesn't fit the recipe (drawn in orange). |
 | `float? Satiety` | Filled | Satiety it adds to one serving. |
+| `float? Health` | Filled | Health it adds to one serving; negative if it hurts. |
+| `ItemStack? CookedAs` | Filled | What it is in the finished meal, if cooking changes it. Food stats are read from this. |
 | `List<IngredientOption>? Options` | Required, Optional | What may go here. |
 
 Optional slots that offer the same choice should **share one `Options` list instance**. Cook UI
@@ -88,6 +91,8 @@ kind and shows a small mosaic.
 | Field | Meaning |
 |---|---|
 | `List<ItemStack> Accepts` (required) | Every accepted item, wildcards expanded. Return the **same list instance** each time where possible, because Cook UI caches icons by it. |
+| `List<float?>? SatietyEach` | Satiety each item of `Accepts` adds to one serving, same order; `null` where none. Shown when the player clicks the slot to list every item. |
+| `List<ItemStack>? CookedAs` | What each item of `Accepts` is in the finished meal, same order; `null` if none changes. |
 | `string? TypeCode` | Group type code (`"vegetable"`, `"fruit"`...), used to name groups of several items through the game's lang files. |
 | `int? Amount` | Amount needed, in items (liquids in portions: 100 portions is 1L of water). |
 | `int? Limit` | Optional slots only: at most this many of this kind fit. |
@@ -100,8 +105,21 @@ Both are Cook UI's decision, not yours.
 ### `MealNutrition`
 
 Per-serving satiety: `Confirmed` (from what's in), `NeededMin`/`NeededMax` (range for what's
-still needed), `OptionalMax` (most the optional room could add) and `ByCategory`. Helpers:
+still needed), `OptionalMax` (most the optional room could add), `Health` (from what's in) and `ByCategory`. Helpers:
 `AddConfirmed(category, sat)` and `AddNeeded((min, max))`.
+
+### `IFoodStat`
+
+Something food gives besides satiety and health. Once registered with `RegisterFoodStat`, Cook UI
+shows it on every station: per ingredient, per kind an ingredient slot accepts, and for the result.
+
+| Member | Meaning |
+|---|---|
+| `string Id` | Unique id, e.g. `"mymod:hydration"`. |
+| `string Name` | Localized, capitalized name. |
+| `float Amount(ItemStack stack)` | What one serving of a meal gets from containing the item, and what one item (one litre of a liquid) gives by itself. 0 for nothing; ignore the stack size. Called for every item a recipe accepts, so keep it cheap. |
+
+Meal totals only appear for matches with `Nutrition` set. Food stats exist from version **0.0.8**.
 
 ## Ovens (`OvenApi.cs`)
 
@@ -312,8 +330,10 @@ Data only, no presentation. Create one per source with `new IngredientResolver(c
 |---|---|
 | `Stacks(CookingRecipeIngredient)`, `Stacks(CraftingRecipeIngredient)` | Expand an ingredient (wildcards, variant filters, tags) into the items it accepts. Cached, and the same list instance is returned for the same ingredient, which suits `IngredientOption.Accepts`. |
 | `SatietyRange(CookingRecipeIngredient, EntityAgent?)` | Lowest and highest per-serving satiety the ingredient's items add. |
+| `Harmless(ingredient, EntityAgent?)`, `HarmlessCookedAs(...)`, `HarmlessSatietyEach(...)` | The items worth suggesting (those that cost health in a meal are left out unless all do), what each is once cooked, and what satiety each adds: for `Accepts`, `CookedAs` and `SatietyEach`. |
+| `static CookedAs(ingredient, stack)` | What a stack becomes in the finished meal, or `null`. |
 | `static NutritionOf(world, stack, ingredient, entity)` | What one serving's worth of a stack adds to a meal; matches the game's own tooltip. |
-| `static SpoilageMul(world, stack, entity)` | Satiety multiplier from spoilage (1 when fresh). |
+| `static SpoilageMul(world, stack, entity)`, `HealthSpoilageMul(...)` | Satiety and health multipliers from spoilage (1 when fresh). |
 | `static Representative(stacks)`, `SafeName(stack)`, `Capitalize(text)` | A typical item of a group, a name that never throws, capitalization. |
 
 ## Reference implementations
@@ -328,6 +348,7 @@ Cook UI's own support is registered through the same API (see `StartClientSide` 
 | [`CookUi/Cooking/CookingRecipeSource.cs`](CookUi/Cooking/CookingRecipeSource.cs) | A full source with servings, optional room and nutrition. Reusable for any pot-like station: `new CookingRecipeSource(capi, () => recipes)`. |
 | [`CookUi/Compat/AculinaryArtillery/SimmerRecipeSource.cs`](CookUi/Compat/AculinaryArtillery/SimmerRecipeSource.cs) | Every ingredient required, `AmountRule.SameMultiple`. |
 | [`CookUi/Compat/AculinaryArtillery/KneadingRecipeSource.cs`](CookUi/Compat/AculinaryArtillery/KneadingRecipeSource.cs) | Slots accepting several different items, `AmountRule.AtLeast`, `Batches`. |
+| [`CookUi/Compat/HydrateOrDiedrate/HydrationStat.cs`](CookUi/Compat/HydrateOrDiedrate/HydrationStat.cs) | A food stat. |
 | [`CookUi/Oven/ClayOvenStation.cs`](CookUi/Oven/ClayOvenStation.cs) | An oven with a fuel slot, `HeatLevel` and hints. |
 | [`CookUi/Compat/StoneBakeOven/BakingSpaceStation.cs`](CookUi/Compat/StoneBakeOven/BakingSpaceStation.cs) | Another mod's oven read by reflection, with `SetBaking`. |
 | [`CookUi/Compat/ElectricalProgressive/EOvenStation.cs`](CookUi/Compat/ElectricalProgressive/EOvenStation.cs) | `HeatLevel` as power, and `Done` rows. |
@@ -336,7 +357,7 @@ Cook UI's own support is registered through the same API (see `StartClientSide` 
 
 - **Presentation (internal, not reachable from other mods):** `RowBuilder`, `RowView`,
   `RecipeWindow`, `GuiElementRecipeRows`, `IngredientIcons`, `RecipeFormat`, `TitleBarButtons`,
-  `TooltipRenderer` in `CookUi/Core/`, and `OvenHud`, `GuiElementOvenRows` in `CookUi/Oven/`.
+  `TooltipRenderer` in `CookUi/Core/`, and `OvenHud`, `GuiElementOvenRows` in `CookUi/Oven/`, and `VariantsDialog`, `GuiElementVariantList`.
 - **Public for now, but don't depend on them:** `CookingRecipePredictor` and `RecipePrediction`,
   `CookUiConfig`, and the compat types in `CookUi/Compat/` (the stations, sources and ovens are
   fine to read as examples). These may become internal in a later version.
