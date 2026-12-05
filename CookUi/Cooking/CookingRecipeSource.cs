@@ -155,6 +155,7 @@ public sealed class CookingRecipeSource : IRecipeSource
             Amount = amount,
             Limit = limit,
             Satiety = Resolver.SatietyRange(ing, entity),
+            SatietyEach = Resolver.HarmlessSatietyEach(ing, entity),
         };
     }
 

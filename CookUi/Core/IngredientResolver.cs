@@ -38,6 +38,7 @@ public class IngredientResolver
     private readonly Dictionary<CookingRecipeIngredient, (float min, float max)?> satietyCache = new(ReferenceEqualityComparer.Instance);
 
     private readonly Dictionary<CookingRecipeIngredient, List<ItemStack>> harmlessCache = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<CookingRecipeIngredient, List<float?>> satietyEachCache = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<CookingRecipeIngredient, List<ItemStack>?> cookedCache = new(ReferenceEqualityComparer.Instance);
 
     public IngredientResolver(IWorldAccessor world) => this.world = world;
@@ -145,6 +146,17 @@ public class IngredientResolver
         list = raw.Select(s => CookedAs(ing, s) ?? s).ToList();
         if (list.SequenceEqual(raw, ReferenceEqualityComparer.Instance)) list = null;
         cookedCache[ing] = list;
+        return list;
+    }
+
+    /// <summary>Satiety each of <see cref="Harmless"/> adds to one serving (fresh), null where none.</summary>
+    public List<float?> HarmlessSatietyEach(CookingRecipeIngredient ing, EntityAgent? entity)
+    {
+        if (satietyEachCache.TryGetValue(ing, out var list)) return list;
+        list = Harmless(ing, entity)
+            .Select(s => NutritionOf(world, s, ing, entity)?.Satiety is { } v && v != 0 ? v : (float?)null)
+            .ToList();
+        satietyEachCache[ing] = list;
         return list;
     }
 

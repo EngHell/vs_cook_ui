@@ -164,6 +164,8 @@ public sealed class IngredientOption
     public int? Amount;
     /// <summary>Optional slots: at most this many of this kind fit.</summary>
     public int? Limit;
+    /// <summary>Satiety each item of <see cref="Accepts"/> adds to one serving, in the same order; null where none.</summary>
+    public List<float?>? SatietyEach;
     /// <summary>Lowest and highest satiety per serving any accepted item adds.</summary>
     public (float min, float max)? Satiety;
 }

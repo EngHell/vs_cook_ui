@@ -64,6 +64,18 @@ internal sealed class RowBuilder
         }
         while (slots.Count < slotCount) slots.Add(SlotView.Empty());
 
+        // Name the recipe in the list windows' titles.
+        string recipe = ResultName(m);
+        foreach (var view in slots)
+        {
+            if (view.Variants is { } build) view.Variants = () =>
+            {
+                var v = build();
+                v.Title = Lang.Get("cookui:variants-title", recipe, v.Title);
+                return v;
+            };
+        }
+
         return new RowView { Result = Result(m), State = m.State, Ingredients = slots };
     }
 
@@ -112,9 +124,12 @@ internal sealed class RowBuilder
             labels.Add(amount == null ? info.Label : info.Label + " (" + amount + ")");
         }
 
+        var kinds = options.Select(o => (o, Heading(o))).ToList();
         return new SlotView
         {
             Kind = SlotKind.Required,
+            VariantCount = options.Sum(o => o.Accepts.Count),
+            Variants = () => Variants(Lang.Get("cookui:variants-needed"), kinds, meal),
             Icon = icons.FirstOrDefault(),
             Cycle = icons.Count > 1 ? icons : null,
             Categories = labels.Count > 1 ? labels : null,
@@ -171,9 +186,16 @@ internal sealed class RowBuilder
                 : Lang.Get("cookui:slot-choice", label, limit));
         }
         string text = tooltip.ToString();
+        var kinds = options.Select(o => (o, Heading(o))).ToList();
+        int variantCount = options.Sum(o => o.Accepts.Count);
         for (int i = 0; i < count; i++)
         {
-            yield return new SlotView { Kind = SlotKind.Optional, Choices = choices, Tooltip = text };
+            yield return new SlotView
+            {
+                Kind = SlotKind.Optional, Choices = choices, Tooltip = text,
+                VariantCount = variantCount,
+                Variants = () => Variants(Lang.Get("cookui:variants-optional"), kinds, meal),
+            };
         }
     }
 
@@ -192,27 +214,92 @@ internal sealed class RowBuilder
                     tooltip.Append('\n').Append(Lang.Get("cookui:stat-each", stat.Name, RecipeFormat.Range(r.min, r.max)));
             }
         }
+        string? amount = Amount(opt, info);
+        string title = amount == null ? info.Label : info.Label + " (" + amount + ")";
         return new SlotView
         {
             Kind = kind,
+            VariantCount = opt.Accepts.Count,
+            // One group per kind of item; kinds of a single item share a group without heading.
+            Variants = () => Variants(title, info.Categories.Select(c => (opt, c.Items.Count > 1 ? c.Name : null, c.Items)), meal),
             Icon = info.Icon,
             Cycle = rotates ? info.Categories.Select(c => c.Icon).ToList() : null,
-            Categories = rotates ? info.Categories.Select(c => meal ? WithStats(c, opt) : c.Name).ToList() : null,
+            Categories = rotates ? info.Categories.Select(c => c.Name).ToList() : null,
+            CategoryValues = rotates && meal ? StatValues(info.Categories, opt) : null,
             Tooltip = tooltip.ToString(),
-            Count = Amount(opt, info),
+            Count = amount,
         };
     }
 
-    /// <summary>"Rain Water · Hydration 750", so the kinds can be compared.</summary>
-    private string WithStats(IngredientCategory category, IngredientOption opt)
+    /// <summary>"Vegetables (1)" or "Fruit, up to 2": a kind among several in a slot.</summary>
+    private static string Heading(IngredientOption opt)
     {
-        string text = category.Name;
-        foreach (var stat in stats)
+        var info = IngredientIcons.Describe(opt);
+        string label = Amount(opt, info) is { } amount ? info.Label + " (" + amount + ")" : info.Label;
+        return opt.Limit is { } limit ? Lang.Get("cookui:variants-limit", label, limit) : label;
+    }
+
+    private SlotVariants Variants(string title, List<(IngredientOption opt, string heading)> kinds, bool meal) =>
+        Variants(title, kinds.Select(k => (k.opt, (string?)k.heading, k.opt.Accepts)), meal);
+
+    /// <summary>
+    /// The list window's content: every item of each group with its satiety and food stats, in
+    /// columns that only appear when some item has a value for them.
+    /// </summary>
+    private SlotVariants Variants(string title, IEnumerable<(IngredientOption opt, string? heading, List<ItemStack> items)> groups, bool meal)
+    {
+        var raw = new List<(string? heading, List<(ItemStack stack, float? sat, float[] stats)> items)>();
+        foreach (var (opt, heading, items) in groups)
         {
-            if (StatRange(stat, opt, category.Items) is { } r)
-                text = Lang.Get("cookui:stat-choice", text, stat.Name, RecipeFormat.Range(r.min, r.max));
+            var index = new Dictionary<ItemStack, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < opt.Accepts.Count; i++) index.TryAdd(opt.Accepts[i], i);
+            var list = items.Select(s =>
+            {
+                int at = index.TryGetValue(s, out int k) ? k : -1;
+                float? sat = at >= 0 && opt.SatietyEach != null && at < opt.SatietyEach.Count ? opt.SatietyEach[at] : null;
+                var cooked = at >= 0 && opt.CookedAs != null && at < opt.CookedAs.Count ? opt.CookedAs[at] : s;
+                float[] values = meal ? stats.Select(st => st.Amount(cooked)).ToArray() : new float[stats.Count];
+                return (s, sat, values);
+            }).ToList();
+            // Consecutive groups without heading become one.
+            if (heading == null && raw.Count > 0 && raw[^1].heading == null) raw[^1].items.AddRange(list);
+            else raw.Add((heading, list));
         }
-        return text;
+
+        var all = raw.SelectMany(g => g.items).ToList();
+        bool showSat = all.Any(i => i.sat != null);
+        var shownStats = Enumerable.Range(0, stats.Count).Where(k => all.Any(i => i.stats[k] != 0)).ToList();
+        var columns = new List<string>();
+        if (showSat) columns.Add(Lang.Get("cookui:variants-sat"));
+        columns.AddRange(shownStats.Select(k => stats[k].Name));
+
+        return new SlotVariants
+        {
+            Title = title,
+            Columns = columns,
+            Groups = raw.Select(g => new VariantGroup(g.heading, g.items.Select(i =>
+            {
+                var values = new List<string?>();
+                if (showSat) values.Add(i.sat is { } v ? RecipeFormat.Round(v) : null);
+                values.AddRange(shownStats.Select(k => i.stats[k] != 0 ? RecipeFormat.Round(i.stats[k]) : null));
+                return new VariantItem(i.stack, IngredientResolver.SafeName(i.stack), values.ToArray());
+            }).ToList())).ToList(),
+        };
+    }
+
+    /// <summary>
+    /// Each kind's food stats ("750", or "750 · 12" with several stats), so the kinds can be
+    /// compared; the slot's own stat lines name them. Null if no kind has any.
+    /// </summary>
+    private List<string?>? StatValues(List<IngredientCategory> categories, IngredientOption opt)
+    {
+        var values = categories.Select(c =>
+        {
+            var parts = stats.Select(s => StatRange(s, opt, c.Items))
+                .Where(r => r != null).Select(r => RecipeFormat.Range(r!.Value.min, r.Value.max)).ToList();
+            return parts.Count == 0 ? null : string.Join(" · ", parts);
+        }).ToList();
+        return values.Any(v => v != null) ? values : null;
     }
 
     /// <summary>

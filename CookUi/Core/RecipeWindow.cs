@@ -33,6 +33,7 @@ internal sealed class RecipeWindow : HudElement
     /// <summary>Whether the player wants the panel shown for this station (starts as the auto-open setting).</summary>
     private bool panelWanted;
     private ElementBounds? rowsBounds;
+    private VariantsDialog? variants;
 
     /// <param name="sources">Live list: sources registered later are picked up on the next rebuild.</param>
     /// <param name="stats">Live list too: extra food stats shown in tooltips.</param>
@@ -108,6 +109,7 @@ internal sealed class RecipeWindow : HudElement
         {
             lastSignature = "";
             if (IsOpened()) TryClose();
+            if (dlg == null) variants?.TryClose();
             return;
         }
 
@@ -206,7 +208,7 @@ internal sealed class RecipeWindow : HudElement
         {
             composer
                 .BeginClip(clipBounds)
-                    .AddInteractiveElement(new GuiElementRecipeRows(capi, rowsBounds, clipBounds, rows, slotCount), "rows")
+                    .AddInteractiveElement(new GuiElementRecipeRows(capi, rowsBounds, clipBounds, rows, slotCount, ShowVariants), "rows")
                 .EndClip();
             if (scroll) composer.AddVerticalScrollbar(OnScroll, scrollBounds, "scrollbar");
         }
@@ -223,6 +225,22 @@ internal sealed class RecipeWindow : HudElement
             SingleComposer.GetScrollbar("scrollbar").SetHeights((float)visibleHeight, (float)totalHeight);
         }
         Reposition();
+    }
+
+    /// <summary>Opens (or refills) the list of everything that may go in a clicked slot, beside the panel.</summary>
+    private void ShowVariants(SlotView slot)
+    {
+        if (slot.Variants == null || SingleComposer == null) return;
+        variants ??= new VariantsDialog(capi);
+        variants.Show(slot.Variants(), SingleComposer.Bounds);
+    }
+
+    public override void Dispose()
+    {
+        variants?.TryClose();
+        variants?.Dispose();
+        variants = null;
+        base.Dispose();
     }
 
     private void OnScroll(float value)

@@ -91,6 +91,7 @@ kind and shows a small mosaic.
 | Field | Meaning |
 |---|---|
 | `List<ItemStack> Accepts` (required) | Every accepted item, wildcards expanded. Return the **same list instance** each time where possible, because Cook UI caches icons by it. |
+| `List<float?>? SatietyEach` | Satiety each item of `Accepts` adds to one serving, same order; `null` where none. Shown when the player clicks the slot to list every item. |
 | `List<ItemStack>? CookedAs` | What each item of `Accepts` is in the finished meal, same order; `null` if none changes. |
 | `string? TypeCode` | Group type code (`"vegetable"`, `"fruit"`...), used to name groups of several items through the game's lang files. |
 | `int? Amount` | Amount needed, in items (liquids in portions: 100 portions is 1L of water). |
@@ -329,7 +330,7 @@ Data only, no presentation. Create one per source with `new IngredientResolver(c
 |---|---|
 | `Stacks(CookingRecipeIngredient)`, `Stacks(CraftingRecipeIngredient)` | Expand an ingredient (wildcards, variant filters, tags) into the items it accepts. Cached, and the same list instance is returned for the same ingredient, which suits `IngredientOption.Accepts`. |
 | `SatietyRange(CookingRecipeIngredient, EntityAgent?)` | Lowest and highest per-serving satiety the ingredient's items add. |
-| `Harmless(ingredient, EntityAgent?)`, `HarmlessCookedAs(...)` | The items worth suggesting (those that cost health in a meal are left out unless all do), and what each is once cooked: for `Accepts` and `CookedAs`. |
+| `Harmless(ingredient, EntityAgent?)`, `HarmlessCookedAs(...)`, `HarmlessSatietyEach(...)` | The items worth suggesting (those that cost health in a meal are left out unless all do), what each is once cooked, and what satiety each adds: for `Accepts`, `CookedAs` and `SatietyEach`. |
 | `static CookedAs(ingredient, stack)` | What a stack becomes in the finished meal, or `null`. |
 | `static NutritionOf(world, stack, ingredient, entity)` | What one serving's worth of a stack adds to a meal; matches the game's own tooltip. |
 | `static SpoilageMul(world, stack, entity)`, `HealthSpoilageMul(...)` | Satiety and health multipliers from spoilage (1 when fresh). |
@@ -356,7 +357,7 @@ Cook UI's own support is registered through the same API (see `StartClientSide` 
 
 - **Presentation (internal, not reachable from other mods):** `RowBuilder`, `RowView`,
   `RecipeWindow`, `GuiElementRecipeRows`, `IngredientIcons`, `RecipeFormat`, `TitleBarButtons`,
-  `TooltipRenderer` in `CookUi/Core/`, and `OvenHud`, `GuiElementOvenRows` in `CookUi/Oven/`.
+  `TooltipRenderer` in `CookUi/Core/`, and `OvenHud`, `GuiElementOvenRows` in `CookUi/Oven/`, and `VariantsDialog`, `GuiElementVariantList`.
 - **Public for now, but don't depend on them:** `CookingRecipePredictor` and `RecipePrediction`,
   `CookUiConfig`, and the compat types in `CookUi/Compat/` (the stations, sources and ovens are
   fine to read as examples). These may become internal in a later version.
