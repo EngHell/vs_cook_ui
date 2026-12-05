@@ -57,9 +57,13 @@ public class IngredientResolver
             {
                 // Vanilla matches wildcards by code only, ignoring the declared type: soup lists
                 // "mushroom-*" as an item, but mushrooms are blocks.
-                foreach (var c in world.Collectibles) // items and blocks
+                // World-only variants (picked mushroom stumps, side mushrooms facing other ways,
+                // legacy snow-covered ones...) are kept out of the creative inventory: leave them
+                // out whenever the wildcard also matches something that is in it.
+                var matches = world.Collectibles.Where(c => c?.Code != null && c.WildCardMatch(vs.Code)).ToList();
+                if (matches.Any(InCreative)) matches = matches.Where(InCreative).ToList();
+                foreach (var c in matches)
                 {
-                    if (c?.Code == null || !c.WildCardMatch(vs.Code)) continue;
                     if (seen.Add(c.Code)) list.Add(new ItemStack(c));
                 }
             }
@@ -74,6 +78,10 @@ public class IngredientResolver
         stacksCache[ing] = list;
         return list;
     }
+
+    /// <summary>Whether the collectible shows in the creative inventory, by itself or in a stack (liquids in a bucket).</summary>
+    private static bool InCreative(CollectibleObject c) =>
+        c.CreativeInventoryTabs is { Length: > 0 } || c.CreativeInventoryStacks is { Length: > 0 };
 
     /// <summary>All concrete stacks a generic recipe ingredient accepts, wildcards expanded (variant filters respected).</summary>
     public List<ItemStack> Stacks(CraftingRecipeIngredient ing)
